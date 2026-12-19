@@ -1,6 +1,6 @@
 {
   "name": "video-downloader-desktop",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Video Downloader \u2014 lightweight Tauri desktop app",
   "scripts": {

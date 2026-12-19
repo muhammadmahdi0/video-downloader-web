@@ -11,6 +11,16 @@ function fmtDur(s: any) {
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
   return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(sec).padStart(2, '0');
 }
+function fmtSpeed(bps: any) {
+  if (!bps || bps <= 0) return '';
+  return fmtSize(bps) + '/s';
+}
+function fmtEta(s: any) {
+  if (!s || s <= 0 || !isFinite(s)) return '';
+  if (s < 60) return Math.round(s) + 's left';
+  if (s < 3600) return Math.floor(s / 60) + 'm ' + Math.round(s % 60) + 's left';
+  return Math.floor(s / 3600) + 'h ' + Math.floor((s % 3600) / 60) + 'm left';
+}
 function fmtSize(b: any) {
   if (!b) return '';
   const u = ['B', 'KB', 'MB', 'GB']; let i = 0;
@@ -77,6 +87,7 @@ export default function Home() {
   const [loading, setLoading] = useState(false);
   const [sheet, setSheet] = useState<any>(null); // {info, type} | {playlist: info}
   const [snack, setSnack] = useState('');
+  const [update, setUpdate] = useState<any>(null); // {version, url} when a newer desktop release exists
   const [moreView, setMoreView] = useState('main');
   const [settingsView, setSettingsView] = useState('main');
   const abortRef = useRef<any>({});
@@ -104,6 +115,32 @@ export default function Home() {
     const shared = params.get('url') || params.get('text');
     if (shared) setQuery(shared);
     setLoaded(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  /* desktop: auto-check for a newer release on open */
+  useEffect(() => {
+    if (!isTauri()) return;
+    (async () => {
+      try {
+        const { getVersion } = await import('@tauri-apps/api/app');
+        const current = await getVersion();
+        const res = await fetch('https://api.github.com/repos/muhammadmahdi0/video-downloader-web/releases/latest');
+        if (!res.ok) return;
+        const rel = await res.json();
+        const latest = String(rel.tag_name || '').replace(/^v/, '');
+        if (!latest) return;
+        const newer = latest.split('.').map(Number);
+        const mine = current.split('.').map(Number);
+        const isNewer = newer.some((n: number, i: number) => n > (mine[i] || 0) &&
+          newer.slice(0, i).every((m: number, j: number) => m === (mine[j] || 0)));
+        if (!isNewer) return;
+        if (localStorage.getItem('vdw-update-dismissed') === latest) return;
+        const ua = navigator.userAgent;
+        const want = /Windows/.test(ua) ? 'setup.exe' : /Mac/.test(ua) ? '.dmg' : '.AppImage';
+        const asset = (rel.assets || []).find((a: any) => a.name.endsWith(want));
+        setUpdate({ version: latest, url: asset?.browser_download_url || rel.html_url });
+      } catch { /* offline or rate-limited: stay silent */ }
+    })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => { if (loaded) save('settings', settings); }, [settings, loaded]);
@@ -198,14 +235,15 @@ export default function Home() {
   async function runDownload(item: any) {
     const ctrl = new AbortController();
     abortRef.current[item.id] = ctrl;
-    setQueue((q) => q.map((x) => x.id === item.id ? { ...x, status: 'running', progress: 0, error: '' } : x));
+    setQueue((q) => q.map((x) => x.id === item.id ? { ...x, status: 'running', progress: 0, speed: 0, eta: 0, error: '' } : x));
     try {
       if (isTauri()) {
         const { listen } = await import('@tauri-apps/api/event');
         const unlisten = await listen('download-progress', (e: any) => {
           if (e.payload?.id !== item.id) return;
           setQueue((q) => q.map((x) => x.id === item.id
-            ? { ...x, progress: e.payload.percent || 0, received: e.payload.received } : x));
+            ? { ...x, progress: e.payload.percent || 0, received: e.payload.received,
+                speed: e.payload.speed || 0, eta: e.payload.eta || 0 } : x));
         });
         abortRef.current[item.id] = { abort: () => { tauriInvoke('cancel_download', { id: item.id }).catch(() => {}); } };
         try {
@@ -240,12 +278,19 @@ export default function Home() {
       const filename = m ? decodeURIComponent(m[1]) : (item.title || 'download');
       const reader = res.body!.getReader();
       const chunks: any[] = []; let received = 0;
+      let lastTime = Date.now(); let lastReceived = 0; let speed = 0;
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
         chunks.push(value); received += value.length;
+        const now = Date.now();
+        if (now - lastTime >= 500) {
+          speed = (received - lastReceived) / ((now - lastTime) / 1000);
+          lastTime = now; lastReceived = received;
+        }
         const pct = total ? Math.round((received / total) * 100) : 0;
-        setQueue((q) => q.map((x) => x.id === item.id ? { ...x, progress: pct, received } : x));
+        const eta = total && speed > 0 ? (total - received) / speed : 0;
+        setQueue((q) => q.map((x) => x.id === item.id ? { ...x, progress: pct, received, speed, eta } : x));
       }
       const blob = new Blob(chunks);
       const a = document.createElement('a');
@@ -312,6 +357,27 @@ export default function Home() {
   return (
     <div className="app">
       <div className="main">
+        {update && (
+          <div style={{
+            display: 'flex', alignItems: 'center', gap: 12, margin: '14px 16px 0',
+            padding: '12px 16px', borderRadius: 16, background: 'var(--primary-container)',
+            color: 'var(--on-primary-container)', fontSize: 14.5,
+          }}>
+            <Icon n="system_update" style={{ fontSize: 24 }} />
+            <div style={{ flex: 1 }}>
+              <b>Update available: v{update.version}</b>
+              <div style={{ opacity: 0.85 }}>A newer version of Video Downloader is ready.</div>
+            </div>
+            <button className="text-btn" style={{ fontWeight: 600 }}
+              onClick={() => tauriInvoke('open_url', { url: update.url }).catch(() => {})}>
+              Download
+            </button>
+            <button className="icon-btn" aria-label="Dismiss update"
+              onClick={() => { localStorage.setItem('vdw-update-dismissed', update.version); setUpdate(null); }}>
+              <Icon n="close" />
+            </button>
+          </div>
+        )}
         {tab === 'home' && (
           <HomeTab query={query} setQuery={setQuery} info={info} loading={loading}
             submitSearch={submitSearch} setSheet={setSheet} settings={settings} setSettings={setSettings}
@@ -910,7 +976,12 @@ function QueueTab({ queue, queueAction, setQueue }: any) {
               <div className={'progress' + (q.progress ? '' : ' indeterminate')}>
                 <div style={{ width: q.progress ? q.progress + '%' : undefined }} /></div>
               <div style={{ color: 'var(--muted)', fontSize: 13.5 }}>
-                {q.progress ? q.progress + '%' + (q.received ? ' · ' + fmtSize(q.received) : '') : 'Processing on server…'}
+                {q.progress || q.received
+                  ? (q.progress ? q.progress + '%' : '')
+                    + (q.received ? ' · ' + fmtSize(q.received) : '')
+                    + (q.speed ? ' · ' + fmtSpeed(q.speed) : '')
+                    + (q.eta ? ' · ' + fmtEta(q.eta) : '')
+                  : 'Processing…'}
               </div>
             </>
           )}

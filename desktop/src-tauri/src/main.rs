@@ -17,6 +17,20 @@ struct AppState {
     children: Mutex<HashMap<String, u32>>,
 }
 
+/// On Windows, child console programs (yt-dlp, ffmpeg, taskkill) would pop up
+/// a command-prompt window; CREATE_NO_WINDOW keeps them fully hidden.
+fn hide_console(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
+}
+
 /* ---------- paths ---------- */
 fn bin_path(app: &AppHandle, name: &str) -> PathBuf {
     let file = if cfg!(windows) {
@@ -298,8 +312,10 @@ fn proxy_args() -> Vec<String> {
 
 /* ---------- running yt-dlp ---------- */
 fn run_capture(app: &AppHandle, args: &[String]) -> Result<String, String> {
-    let out = Command::new(ytdlp(app))
-        .args(args)
+    let mut cmd = Command::new(ytdlp(app));
+    cmd.args(args);
+    hide_console(&mut cmd);
+    let out = cmd
         .output()
         .map_err(|e| format!("Could not run yt-dlp: {}", e))?;
     if out.status.success() {
@@ -650,7 +666,7 @@ fn build_download_args(
         "--concurrent-fragments".into(), "8".into(),
         "--newline".into(),
         "--progress-template".into(),
-        "VDW|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s".into(),
+        "VDW|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s".into(),
     ];
     args.extend(proxy_args());
     if let Some(ff) = ffmpeg(app) {
@@ -775,9 +791,10 @@ fn build_download_args(
 fn kill_tree(pid: u32) {
     #[cfg(windows)]
     {
-        let _ = Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .output();
+        let mut cmd = Command::new("taskkill");
+        cmd.args(["/PID", &pid.to_string(), "/T", "/F"]);
+        hide_console(&mut cmd);
+        let _ = cmd.output();
     }
     #[cfg(unix)]
     {
@@ -843,6 +860,7 @@ fn download_attempt(
     cmd.args(&args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    hide_console(&mut cmd);
     #[cfg(unix)]
     cmd.process_group(0);
     let mut child = cmd
@@ -877,9 +895,17 @@ fn download_attempt(
                 } else {
                     0
                 };
+                let speed: f64 = parts.get(3).and_then(|v| v.parse().ok()).unwrap_or(0.0);
+                let eta: f64 = parts.get(4).and_then(|v| v.parse().ok()).unwrap_or(0.0);
                 let _ = app.emit(
                     "download-progress",
-                    json!({ "id": id, "percent": percent, "received": downloaded as i64 }),
+                    json!({
+                        "id": id,
+                        "percent": percent,
+                        "received": downloaded as i64,
+                        "speed": speed as i64,
+                        "eta": eta as i64,
+                    }),
                 );
             }
         }
@@ -971,6 +997,35 @@ fn cancel_download(state: State<'_, AppState>, id: String) {
     }
 }
 
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    if !url.starts_with("https://github.com/muhammadmahdi0/video-downloader-web/") {
+        return Err("URL not allowed".into());
+    }
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", "start", "", &url]);
+        hide_console(&mut cmd);
+        cmd.spawn().map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(&url)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Command::new("xdg-open")
+            .arg(&url)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(AppState::default())
@@ -978,6 +1033,7 @@ fn main() {
             fetch_info,
             download,
             cancel_download,
+            open_url,
             health
         ])
         .run(tauri::generate_context!())
