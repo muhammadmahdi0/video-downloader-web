@@ -73,7 +73,7 @@ export default function Home() {
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
 
-  const showSnack = (msg: string) => { setSnack(msg); setTimeout(() => setSnack(''), 4200); };
+  const showSnack = (msg: string) => { setSnack(msg); setTimeout(() => setSnack(''), msg.length > 90 ? 9000 : 4200); };
   const addLog = (msg: string) => {
     if (settingsRef.current.incognito) return;
     setLogs((l) => [{ id: uid(), time: Date.now(), msg }, ...l].slice(0, 200));
@@ -924,6 +924,12 @@ function MoreTab(props: any) {
         Paste a <b>cookies.txt</b> (Netscape format) exported from your browser to download
         private or premium content you have access to. Cookies are stored only in this
         browser and sent to the server only with your download requests.
+      </p>
+      <p style={{ color: 'var(--muted)', lineHeight: 1.55 }}>
+        <b style={{ color: 'var(--text)' }}>Vimeo giving a 403 error?</b> Vimeo blocks
+        anonymous downloads from server IPs. Log in to vimeo.com (a free account works),
+        export cookies.txt with a browser extension such as “Get cookies.txt LOCALLY”,
+        paste it below, and try the link again.
       </p>
       <div className="field"><label>Cookies</label>
         <textarea rows={8} value={settings.cookies} placeholder="# Netscape HTTP Cookie File…"

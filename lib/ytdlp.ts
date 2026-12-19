@@ -119,17 +119,71 @@ function normalizeEntry(e: any) {
   };
 }
 
+
+export function vimeoAlternate(raw: string): string | null {
+  try {
+    const u = new URL(raw);
+    const host = u.hostname.toLowerCase();
+    if (host === 'vimeo.com' || host === 'www.vimeo.com') {
+      const m = u.pathname.match(/^\/(\d+)(?:\/([a-z0-9]+))?\/?$/i);
+      if (!m) return null;
+      return 'https://player.vimeo.com/video/' + m[1] + (m[2] ? '?h=' + m[2] : '');
+    }
+    if (host === 'player.vimeo.com') {
+      const m = u.pathname.match(/^\/video\/(\d+)\/?$/);
+      if (!m) return null;
+      const h = u.searchParams.get('h');
+      return 'https://vimeo.com/' + m[1] + (h ? '/' + h : '');
+    }
+  } catch {}
+  return null;
+}
+export function isVimeo(raw: string) {
+  try { return /(^|\.)vimeo\.com$/i.test(new URL(raw).hostname); } catch { return false; }
+}
+export function friendlyError(msg: string, url = ''): string {
+  if (isVimeo(url) && /403|logged-in|impersonate|401/i.test(msg)) {
+    return 'Vimeo is blocking this server\'s IP address, so it refuses anonymous downloads. ' +
+      'Fix: log in to vimeo.com (a free account works), export a cookies.txt from your browser, ' +
+      'paste it in More \u2192 Cookies, then try the link again.';
+  }
+  if (/sign in to confirm|not a bot|captcha/i.test(msg)) {
+    return 'The site is asking the server to prove it is not a bot. ' +
+      'Paste logged-in cookies.txt in More \u2192 Cookies and try again.';
+  }
+  if (/HTTP Error 403/i.test(msg)) {
+    return 'The site blocked the server (HTTP 403) \u2014 its IP may be flagged as a data center. ' +
+      'Logged-in cookies (More \u2192 Cookies) usually fix this.';
+  }
+  return msg;
+}
+function proxyArgs(): string[] {
+  return process.env.YTDLP_PROXY ? ['--proxy', process.env.YTDLP_PROXY] : [];
+}
+
 export async function fetchInfo(input: string, cookies?: string) {
   const query = input.trim();
   const target = isUrl(query) ? validateUrl(query) : 'ytsearch15:' + query;
-  const args = ['-J', '--flat-playlist', '--no-warnings', '--socket-timeout', '20'];
-  if (process.env.YTDLP_INSECURE_TLS === '1') args.push('--no-check-certificates');
+  const baseArgs = ['-J', '--flat-playlist', '--no-warnings', '--socket-timeout', '20', ...proxyArgs()];
+  if (process.env.YTDLP_INSECURE_TLS === '1') baseArgs.push('--no-check-certificates');
   const cf = await cookiesFile(cookies);
-  if (cf) args.push('--cookies', cf);
+  if (cf) baseArgs.push('--cookies', cf);
   const ff = ffmpegPath();
-  if (ff) args.push('--ffmpeg-location', ff);
-  args.push('--', target);
-  const { stdout } = await runYtdlp(args);
+  if (ff) baseArgs.push('--ffmpeg-location', ff);
+  // Vimeo: www links need a logged-in session, the embed (player) form often
+  // works anonymously; with cookies the www form is better. Try both.
+  const alt = isUrl(query) ? vimeoAlternate(target) : null;
+  const attempts = alt ? (cookies ? [target, alt] : [alt, target]) : [target];
+  let stdout = '';
+  let lastError: any = null;
+  for (const attempt of attempts) {
+    try {
+      ({ stdout } = await runYtdlp([...baseArgs, '--', attempt]));
+      lastError = null;
+      break;
+    } catch (e: any) { lastError = e; }
+  }
+  if (lastError) throw new Error(friendlyError(lastError.message, target));
   const data = JSON.parse(stdout);
   if (data.entries && (data._type === 'playlist' || data.entries.length)) {
     const entries = data.entries.filter(Boolean).map(normalizeEntry);
@@ -186,6 +240,7 @@ export interface DownloadOptions {
   cookies?: string;
   customArgs?: string;
   progressive?: boolean;
+  noRewrite?: boolean;
 }
 
 const BLOCKED_FLAGS = [
@@ -240,6 +295,7 @@ export function outputName(opts: DownloadOptions, ext: string) {
 }
 
 export function needsProcessing(opts: DownloadOptions) {
+  if (isVimeo(opts.url)) return true;
   if (opts.type === 'command' || opts.splitByChapters || opts.cutStart || opts.cutEnd) return true;
   if (opts.sponsorBlock || opts.embedSubtitles || opts.embedChapters || opts.embedMetadata || opts.embedThumbnail) return true;
   if (opts.container && opts.container !== 'original') return true;
@@ -249,7 +305,7 @@ export function needsProcessing(opts: DownloadOptions) {
 }
 
 export async function buildDownloadArgs(opts: DownloadOptions, outTemplate: string | null) {
-  const args: string[] = ['--no-warnings', '--no-playlist', '--socket-timeout', '20', '--retries', '3'];
+  const args: string[] = ['--no-warnings', '--no-playlist', '--socket-timeout', '20', '--retries', '3', ...proxyArgs()];
   if (process.env.YTDLP_INSECURE_TLS === '1') args.push('--no-check-certificates');
   const ff = ffmpegPath();
   if (ff) args.push('--ffmpeg-location', ff);
@@ -289,7 +345,12 @@ export async function buildDownloadArgs(opts: DownloadOptions, outTemplate: stri
   }
   if (opts.customArgs && opts.type !== 'command') args.push(...parseCommandArgs(opts.customArgs));
   if (outTemplate) args.push('-o', outTemplate);
-  args.push('--', validateUrl(opts.url));
+  let finalUrl = validateUrl(opts.url);
+  if (!opts.cookies && !opts.noRewrite) {
+    const alt = vimeoAlternate(finalUrl);
+    if (alt && alt.includes('player.vimeo.com')) finalUrl = alt;
+  }
+  args.push('--', finalUrl);
   return args;
 }
 
@@ -345,8 +406,21 @@ export async function downloadToBuffer(opts: DownloadOptions): Promise<{ data: B
     const template = opts.splitByChapters
       ? path.join(dir, '%(chapter_number)03d - %(chapter_title)s.%(ext)s')
       : path.join(dir, 'file.%(ext)s');
-    const args = await buildDownloadArgs(opts, template);
-    await runYtdlp(args, 290000);
+    try {
+      const args = await buildDownloadArgs(opts, template);
+      await runYtdlp(args, 290000);
+    } catch (e: any) {
+      const alt = vimeoAlternate(opts.url);
+      if (!alt) throw new Error(friendlyError(e.message, opts.url));
+      try {
+        // first attempt used the player form; retry with the www form (or vice versa)
+        const retryUrl = opts.url.includes('player.vimeo.com') ? alt : opts.url;
+        const args = await buildDownloadArgs({ ...opts, url: retryUrl, noRewrite: true }, template);
+        await runYtdlp(args, 290000);
+      } catch (e2: any) {
+        throw new Error(friendlyError(e2.message, opts.url));
+      }
+    }
     const names = (await readdir(dir)).filter((n) => !n.endsWith('.part'));
     if (!names.length) throw new Error('Download produced no file');
     if (names.length > 1 || opts.splitByChapters) {

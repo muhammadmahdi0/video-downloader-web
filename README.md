@@ -50,3 +50,14 @@ free plans.
 
 GNU GPL v3.0 — see [LICENSE](LICENSE). Original app © Denis Çerri.
 Only download content you have the right to download.
+
+### Vimeo 403 errors
+
+Vimeo blocks anonymous downloads from data-center IPs (the
+`Got HTTP Error 403 when using impersonate target...` error). The app
+automatically retries Vimeo links in both `vimeo.com/<id>` and
+`player.vimeo.com/video/<id>` forms, and deploys to the Singapore region.
+If Vimeo still blocks the server, log in to vimeo.com (free account),
+export a `cookies.txt` from your browser and paste it in **More → Cookies**.
+Alternatively set a `YTDLP_PROXY` environment variable (e.g. a residential
+proxy) in your Vercel project settings.
