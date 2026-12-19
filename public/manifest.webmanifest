@@ -1,0 +1,10 @@
+{
+  "name": "Video Downloader",
+  "short_name": "Downloader",
+  "description": "Download audio and video from 1000+ websites using yt-dlp",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#141218",
+  "theme_color": "#141218",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}
