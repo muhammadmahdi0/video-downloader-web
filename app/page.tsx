@@ -935,6 +935,20 @@ function MoreTab(props: any) {
         <textarea rows={8} value={settings.cookies} placeholder="# Netscape HTTP Cookie File…"
           onChange={(e) => set({ cookies: e.target.value })}
           style={{ fontFamily: 'ui-monospace, monospace', fontSize: 12.5 }} /></div>
+      {settings.cookies.trim() && (() => {
+        const lines = settings.cookies.split('\n').filter((l: string) => l.includes('\t'));
+        const vimeo = lines.filter((l: string) => /vimeo\.com/.test(l));
+        const dotted = vimeo.filter((l: string) => l.trimStart().startsWith('.vimeo.com') || l.includes('#HttpOnly_.vimeo.com'));
+        return (
+          <p style={{ color: 'var(--muted)', lineHeight: 1.55 }}>
+            Detected {lines.length} cookies, {vimeo.length} for Vimeo
+            {vimeo.length > 0 && dotted.length === 0
+              ? ' (host-only scope — the server will widen it to .vimeo.com automatically)'
+              : ''}.
+            {vimeo.length === 0 ? ' No Vimeo cookies found — export while logged in on vimeo.com.' : ''}
+          </p>
+        );
+      })()}
       <button className="text-btn" onClick={() => { set({ cookies: '' }); showSnack('Cookies cleared'); }}>Clear cookies</button>
     </div>
   );

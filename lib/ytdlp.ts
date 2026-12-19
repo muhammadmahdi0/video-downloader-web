@@ -58,6 +58,50 @@ export function isUrl(s: string) {
   return /^https?:\/\/\S+$/i.test(s.trim());
 }
 
+
+export function normalizeCookies(input: string): string {
+  const text = input.trim();
+  const lines: string[] = [];
+  const seen = new Set<string>();
+  const push = (domain: string, sub: string, path: string, secure: string, expiry: string, name: string, value: string) => {
+    const key = domain + '|' + name;
+    if (seen.has(key)) return;
+    seen.add(key);
+    lines.push([domain, sub, path || '/', secure, expiry || '0', name, value].join('\t'));
+  };
+  const addWithScopeFix = (domain: string, sub: string, path: string, secure: string, expiry: string, name: string, value: string) => {
+    push(domain, sub, path, secure, expiry, name, value);
+    // Cookie exports often scope cookies to the exact host (e.g. vimeo.com,
+    // includeSubdomains=FALSE), so yt-dlp never sends them to api/player
+    // subdomains and Vimeo answers 404. Add a dotted-domain copy.
+    const bare = domain.replace(/^\./, '');
+    if (/^(vimeo|youtube|google|facebook|instagram|tiktok)\.com$/.test(bare) && !domain.startsWith('.')) {
+      push('.' + bare, 'TRUE', path, secure, expiry, name, value);
+    }
+  };
+  if (text.startsWith('[')) {
+    try {
+      for (const c of JSON.parse(text)) {
+        if (!c || !c.name || !c.domain) continue;
+        addWithScopeFix(String(c.domain), String(c.domain).startsWith('.') ? 'TRUE' : 'FALSE',
+          c.path || '/', c.secure ? 'TRUE' : 'FALSE',
+          String(Math.floor(c.expirationDate || 0)), String(c.name), String(c.value ?? ''));
+      }
+      if (lines.length) return '# Netscape HTTP Cookie File\n' + lines.join('\n') + '\n';
+    } catch {}
+  }
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    if (!line || (line.startsWith('#') && !line.startsWith('#HttpOnly_'))) continue;
+    const clean = line.replace(/^#HttpOnly_/, '');
+    const parts = clean.split('\t');
+    if (parts.length >= 7) {
+      addWithScopeFix(parts[0], parts[1], parts[2], parts[3], parts[4], parts[5], parts.slice(6).join('\t'));
+    }
+  }
+  return lines.length ? '# Netscape HTTP Cookie File\n' + lines.join('\n') + '\n' : input;
+}
+
 async function cookiesFile(cookies?: string): Promise<string | null> {
   if (!cookies || !cookies.trim()) return null;
   const dir = await mkdir(path.join(os.tmpdir(), 'vdw-' + crypto.randomUUID()), { recursive: true }).then(
@@ -65,7 +109,7 @@ async function cookiesFile(cookies?: string): Promise<string | null> {
   ).catch(() => os.tmpdir());
   await mkdir(dir, { recursive: true });
   const file = path.join(dir, 'cookies.txt');
-  await writeFile(file, cookies, { mode: 0o600 });
+  await writeFile(file, normalizeCookies(cookies), { mode: 0o600 });
   return file;
 }
 
@@ -141,8 +185,14 @@ export function vimeoAlternate(raw: string): string | null {
 export function isVimeo(raw: string) {
   try { return /(^|\.)vimeo\.com$/i.test(new URL(raw).hostname); } catch { return false; }
 }
-export function friendlyError(msg: string, url = ''): string {
-  if (isVimeo(url) && /403|logged-in|impersonate|401/i.test(msg)) {
+export function friendlyError(msg: string, url = '', hadCookies = false): string {
+  if (isVimeo(url) && hadCookies && /404|403|logged-in|impersonate|401/i.test(msg)) {
+    return 'Vimeo still refused the request even with cookies (' + msg.replace(/^\[vimeo\]\s*\d+:\s*/, '').slice(0, 120) + '). ' +
+      'The cookies are probably not a logged-in Vimeo session, expired, or were exported ' +
+      'while logged out. Log in on vimeo.com, re-export cookies.txt from that tab, paste it ' +
+      'again in More \u2192 Cookies, and retry.';
+  }
+  if (isVimeo(url) && /403|logged-in|impersonate|401|404/i.test(msg)) {
     return 'Vimeo is blocking this server\'s IP address, so it refuses anonymous downloads. ' +
       'Fix: log in to vimeo.com (a free account works), export a cookies.txt from your browser, ' +
       'paste it in More \u2192 Cookies, then try the link again.';
@@ -183,7 +233,7 @@ export async function fetchInfo(input: string, cookies?: string) {
       break;
     } catch (e: any) { lastError = e; }
   }
-  if (lastError) throw new Error(friendlyError(lastError.message, target));
+  if (lastError) throw new Error(friendlyError(lastError.message, target, Boolean(cookies)));
   const data = JSON.parse(stdout);
   if (data.entries && (data._type === 'playlist' || data.entries.length)) {
     const entries = data.entries.filter(Boolean).map(normalizeEntry);
@@ -411,14 +461,14 @@ export async function downloadToBuffer(opts: DownloadOptions): Promise<{ data: B
       await runYtdlp(args, 290000);
     } catch (e: any) {
       const alt = vimeoAlternate(opts.url);
-      if (!alt) throw new Error(friendlyError(e.message, opts.url));
+      if (!alt) throw new Error(friendlyError(e.message, opts.url, Boolean(opts.cookies)));
       try {
         // first attempt used the player form; retry with the www form (or vice versa)
         const retryUrl = opts.url.includes('player.vimeo.com') ? alt : opts.url;
         const args = await buildDownloadArgs({ ...opts, url: retryUrl, noRewrite: true }, template);
         await runYtdlp(args, 290000);
       } catch (e2: any) {
-        throw new Error(friendlyError(e2.message, opts.url));
+        throw new Error(friendlyError(e2.message, opts.url, Boolean(opts.cookies)));
       }
     }
     const names = (await readdir(dir)).filter((n) => !n.endsWith('.part'));
