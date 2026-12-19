@@ -120,24 +120,24 @@ export default function Home() {
   }, [settings.theme, settings.accent]);
 
   /* ---------- fetching ---------- */
-  async function fetchInfo(input: string) {
+  async function fetchInfo(input: string, referer?: string) {
     const res = await fetch('/api/info', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: input, cookies: settingsRef.current.cookies || undefined }),
+      body: JSON.stringify({ url: input, cookies: settingsRef.current.cookies || undefined, referer: referer || undefined }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to fetch data');
     return data;
   }
 
-  async function submitSearch(input?: string) {
+  async function submitSearch(input?: string, referer?: string) {
     const q = (input ?? query).trim();
     if (!q) return;
     setQuery(q);
     if (!settings.incognito) setSearchHistory((h) => [q, ...h.filter((x) => x !== q)].slice(0, 20));
     setLoading(true); setInfo(null);
     try {
-      const data = await fetchInfo(q);
+      const data = await fetchInfo(q, referer);
       setInfo(data);
       addLog('Fetched data: ' + data.title);
       if (settings.quickDownload && !data.isPlaylist && /^https?:\/\//.test(q)) {
@@ -336,6 +336,8 @@ export default function Home() {
 /* ---------- Home ---------- */
 function HomeTab({ query, setQuery, info, loading, submitSearch, setSheet, settings, setSettings, searchHistory, setSearchHistory, openEntry, showSnack, goMore }: any) {
   const [menu, setMenu] = useState(false);
+  const [referer, setReferer] = useState('');
+  const [showReferer, setShowReferer] = useState(false);
   const paste = async () => {
     try { const t = await navigator.clipboard.readText(); if (t) { setQuery(t); submitSearch(t); } }
     catch { showSnack('Clipboard access denied — paste the link manually'); }
@@ -359,7 +361,7 @@ function HomeTab({ query, setQuery, info, loading, submitSearch, setSheet, setti
         </div>
       </div>
 
-      <form className="search-pill" onSubmit={(e) => { e.preventDefault(); submitSearch(); }}>
+      <form className="search-pill" onSubmit={(e) => { e.preventDefault(); submitSearch(undefined, referer || undefined); }}>
         <Icon n="search" />
         <input value={query} onChange={(e) => setQuery(e.target.value)}
           placeholder="Search or insert URL" inputMode="url" autoComplete="off" />
@@ -371,6 +373,17 @@ function HomeTab({ query, setQuery, info, loading, submitSearch, setSheet, setti
         </button>
       </form>
 
+      {(showReferer || /vimeo\.com/.test(query)) && (
+        <div className="field">
+          <label>Embedding page URL (for embed-only videos, e.g. course pages)</label>
+          <input value={referer} onChange={(e) => setReferer(e.target.value)}
+            placeholder="https://example.com/course/lesson-1" inputMode="url" />
+        </div>
+      )}
+      {!showReferer && !/vimeo\.com/.test(query) && (
+        <button className="text-btn" style={{ marginTop: -12 }} onClick={() => setShowReferer(true)}>
+          Embed-only video? Add embedding page URL</button>
+      )}
       {loading && <div className="loading-row"><span className="spinner" />Fetching data with yt-dlp…</div>}
 
       {info && !info.isPlaylist && (
@@ -497,6 +510,7 @@ function DownloadSheet({ info, initialType, settings, templates, onClose, onDown
     embedChapters, embedMetadata, embedThumbnail: embedThumb,
     sponsorBlock: sponsor, splitByChapters: split,
     cutStart: cut ? cutStart : '', cutEnd: cut ? cutEnd : '',
+    referer: info.referer || undefined,
     formatLabel: type === 'command' ? 'Command'
       : selected ? (type === 'audio' ? (selected.abr ? Math.round(selected.abr) + ' kbps' : selected.ext) : (selected.height ? selected.height + 'p' : selected.resolution))
       : 'Best quality',

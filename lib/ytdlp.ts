@@ -186,7 +186,13 @@ export function isVimeo(raw: string) {
   try { return /(^|\.)vimeo\.com$/i.test(new URL(raw).hostname); } catch { return false; }
 }
 export function friendlyError(msg: string, url = '', hadCookies = false): string {
-  if (isVimeo(url) && hadCookies && /404|403|logged-in|impersonate|401/i.test(msg)) {
+  if (isVimeo(url) && /404/i.test(msg)) {
+    return 'Vimeo returned 404 for this video even though it exists \u2014 it is most likely ' +
+      'embed-only (it only plays on the course/website that embeds it, e.g. Qlearn). ' +
+      'Paste the URL of the page where the video plays into the \u201cEmbedding page URL\u201d ' +
+      'field under the search box (or paste that page link directly), then try again.';
+  }
+  if (isVimeo(url) && hadCookies && /403|logged-in|impersonate|401/i.test(msg)) {
     return 'Vimeo still refused the request even with cookies (' + msg.replace(/^\[vimeo\]\s*\d+:\s*/, '').slice(0, 120) + '). ' +
       'The cookies are probably not a logged-in Vimeo session, expired, or were exported ' +
       'while logged out. Log in on vimeo.com, re-export cookies.txt from that tab, paste it ' +
@@ -211,19 +217,23 @@ function proxyArgs(): string[] {
   return process.env.YTDLP_PROXY ? ['--proxy', process.env.YTDLP_PROXY] : [];
 }
 
-export async function fetchInfo(input: string, cookies?: string) {
+export async function fetchInfo(input: string, cookies?: string, referer?: string) {
   const query = input.trim();
   const target = isUrl(query) ? validateUrl(query) : 'ytsearch15:' + query;
   const baseArgs = ['-J', '--flat-playlist', '--no-warnings', '--socket-timeout', '20', ...proxyArgs()];
   if (process.env.YTDLP_INSECURE_TLS === '1') baseArgs.push('--no-check-certificates');
   const cf = await cookiesFile(cookies);
   if (cf) baseArgs.push('--cookies', cf);
+  if (referer) baseArgs.push('--referer', validateUrl(referer));
+  else if (isVimeo(target)) baseArgs.push('--referer', 'https://vimeo.com/');
   const ff = ffmpegPath();
   if (ff) baseArgs.push('--ffmpeg-location', ff);
   // Vimeo: www links need a logged-in session, the embed (player) form often
   // works anonymously; with cookies the www form is better. Try both.
   const alt = isUrl(query) ? vimeoAlternate(target) : null;
-  const attempts = alt ? (cookies ? [target, alt] : [alt, target]) : [target];
+  const attempts = alt
+    ? (alt.includes('player.vimeo.com') ? [alt, target] : [target, alt])
+    : [target];
   let stdout = '';
   let lastError: any = null;
   for (const attempt of attempts) {
@@ -245,7 +255,7 @@ export async function fetchInfo(input: string, cookies?: string) {
       thumbnail: entries[0]?.thumbnail || null,
       webpage_url: data.webpage_url || query,
       extractor: data.extractor_key || data.extractor || '',
-      entries, formats: [], duration: null,
+      entries, formats: [], duration: null, referer: referer || null,
       subtitles: [], chapters: [],
     };
   }
@@ -265,7 +275,7 @@ export async function fetchInfo(input: string, cookies?: string) {
     subtitles: Object.keys(data.subtitles || {}),
     automatic_captions: Object.keys(data.automatic_captions || {}).slice(0, 30),
     chapters: (data.chapters || []).map((c: any) => ({ title: c.title, start_time: c.start_time, end_time: c.end_time })),
-    entries: [],
+    entries: [], referer: referer || null,
   };
 }
 
@@ -291,6 +301,7 @@ export interface DownloadOptions {
   customArgs?: string;
   progressive?: boolean;
   noRewrite?: boolean;
+  referer?: string;
 }
 
 const BLOCKED_FLAGS = [
@@ -355,12 +366,14 @@ export function needsProcessing(opts: DownloadOptions) {
 }
 
 export async function buildDownloadArgs(opts: DownloadOptions, outTemplate: string | null) {
-  const args: string[] = ['--no-warnings', '--no-playlist', '--socket-timeout', '20', '--retries', '3', ...proxyArgs()];
+  const args: string[] = ['--no-warnings', '--no-playlist', '--socket-timeout', '20', '--retries', '3', '--concurrent-fragments', '8', ...proxyArgs()];
   if (process.env.YTDLP_INSECURE_TLS === '1') args.push('--no-check-certificates');
   const ff = ffmpegPath();
   if (ff) args.push('--ffmpeg-location', ff);
   const cf = await cookiesFile(opts.cookies);
   if (cf) args.push('--cookies', cf);
+  if (opts.referer) args.push('--referer', validateUrl(opts.referer));
+  else if (isVimeo(opts.url)) args.push('--referer', 'https://vimeo.com/');
 
   if (opts.type === 'command') {
     args.push(...(opts.commandArgs || []));
@@ -396,7 +409,7 @@ export async function buildDownloadArgs(opts: DownloadOptions, outTemplate: stri
   if (opts.customArgs && opts.type !== 'command') args.push(...parseCommandArgs(opts.customArgs));
   if (outTemplate) args.push('-o', outTemplate);
   let finalUrl = validateUrl(opts.url);
-  if (!opts.cookies && !opts.noRewrite) {
+  if (!opts.noRewrite) {
     const alt = vimeoAlternate(finalUrl);
     if (alt && alt.includes('player.vimeo.com')) finalUrl = alt;
   }
