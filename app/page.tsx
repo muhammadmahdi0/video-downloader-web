@@ -35,6 +35,18 @@ const ACCENTS: any = {
   teal: { dark: ['#7fd8d0', '#003734', '#0a4f4a', '#b2f0ea'], light: ['#00796b', '#ffffff', '#b2dfdb', '#003734'] },
 };
 
+
+/* Desktop (Tauri) bridge: same UI, native Rust backend instead of /api routes */
+const isTauri = () => typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__);
+async function tauriInvoke(cmd: string, args?: any) {
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke(cmd, args);
+}
+async function fetchHealth() {
+  if (isTauri()) return tauriInvoke('health');
+  return (await fetch('/api/health')).json();
+}
+
 const DEFAULT_SETTINGS = {
   theme: 'dark', accent: 'purple', incognito: false,
   defaultType: 'video', audioContainer: 'mp3', videoContainer: 'mp4',
@@ -121,6 +133,11 @@ export default function Home() {
 
   /* ---------- fetching ---------- */
   async function fetchInfo(input: string, referer?: string) {
+    if (isTauri()) {
+      return tauriInvoke('fetch_info', {
+        input, cookies: settingsRef.current.cookies || null, referer: referer || null,
+      });
+    }
     const res = await fetch('/api/info', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ url: input, cookies: settingsRef.current.cookies || undefined, referer: referer || undefined }),
@@ -183,6 +200,32 @@ export default function Home() {
     abortRef.current[item.id] = ctrl;
     setQueue((q) => q.map((x) => x.id === item.id ? { ...x, status: 'running', progress: 0, error: '' } : x));
     try {
+      if (isTauri()) {
+        const { listen } = await import('@tauri-apps/api/event');
+        const unlisten = await listen('download-progress', (e: any) => {
+          if (e.payload?.id !== item.id) return;
+          setQueue((q) => q.map((x) => x.id === item.id
+            ? { ...x, progress: e.payload.percent || 0, received: e.payload.received } : x));
+        });
+        abortRef.current[item.id] = { abort: () => { tauriInvoke('cancel_download', { id: item.id }).catch(() => {}); } };
+        try {
+          const result: any = await tauriInvoke('download', {
+            id: item.id,
+            opts: { ...item, cookies: settingsRef.current.cookies || undefined },
+          });
+          setQueue((q) => q.filter((x) => x.id !== item.id));
+          if (!settingsRef.current.incognito) {
+            setHistory((h) => [{
+              id: uid(), title: item.title, author: item.author, thumbnail: item.thumbnail,
+              duration: item.duration, date: Date.now(), type: item.type, url: item.url,
+              formatLabel: item.formatLabel || item.container || '', opts: { ...item, id: undefined, status: undefined },
+            }, ...h].slice(0, 500));
+          }
+          addLog('Downloaded: ' + result.filename);
+          showSnack('Downloaded to ' + result.path);
+        } finally { unlisten(); }
+        return;
+      }
       const res = await fetch('/api/download', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: ctrl.signal,
         body: JSON.stringify({ ...item, cookies: settingsRef.current.cookies || undefined }),
@@ -225,7 +268,7 @@ export default function Home() {
       addLog('Downloaded: ' + filename);
       showSnack('Downloaded: ' + filename);
     } catch (e: any) {
-      if (e.name === 'AbortError') return; // pause/cancel handled by caller
+      if (e.name === 'AbortError' || String(e).includes('cancelled')) return; // pause/cancel handled by caller
       setQueue((q) => q.map((x) => x.id === item.id ? { ...x, status: 'failed', error: e.message, progress: 0 } : x));
       addLog('Download failed: ' + item.title + ' — ' + e.message);
       showSnack('Download failed: ' + e.message);
@@ -1121,7 +1164,7 @@ function SettingsView({ settings, set, settingsView, setSettingsView, setView, s
   if (settingsView === 'updating') return (
     <div>{head('Updating')}
       <Row icon="update" title="yt-dlp version" sub={health ? (health.ytdlp || 'unknown') : 'Tap to check'}
-        onClick={() => fetch('/api/health').then((r) => r.json()).then(setHealth).catch(() => showSnack('Check failed'))} />
+        onClick={() => fetchHealth().then(setHealth).catch(() => showSnack('Check failed'))} />
       <Row icon="construction" title="FFmpeg" sub={health ? (health.ffmpeg ? 'Available (merging, converting, cutting)' : 'Not available') : 'Tap yt-dlp version to check'} />
       <Row icon="info" title="App version" sub="1.0.0 (web)" />
       <p style={{ color: 'var(--muted)', lineHeight: 1.55 }}>
@@ -1173,7 +1216,7 @@ function TerminalView({ back, enqueue, showSnack }: any) {
       return;
     }
     if (/^yt-dlp\s+--version$/.test(c) || c === '--version') {
-      try { const h = await (await fetch('/api/health')).json(); print('yt-dlp ' + (h.ytdlp || 'unknown')); }
+      try { const h: any = await fetchHealth(); print('yt-dlp ' + (h.ytdlp || 'unknown')); }
       catch { print('Could not reach the server'); }
       return;
     }

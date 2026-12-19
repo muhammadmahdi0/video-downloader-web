@@ -1,0 +1,82 @@
+name: Desktop Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            args: ''
+          - os: macos-latest
+            args: '--target aarch64-apple-darwin'
+          - os: ubuntu-22.04
+            args: ''
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin' || '' }}
+
+      - name: Install Linux system dependencies
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev patchelf
+
+      - name: Install web app dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm install
+
+      - name: Prepare binaries (yt-dlp + ffmpeg)
+        working-directory: desktop
+        run: node scripts/prepare.mjs
+
+      - name: Generate icons
+        working-directory: desktop
+        run: npx tauri icon build/icon.png
+
+      - name: Build and release desktop app
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: desktop
+          tagName: ${{ github.ref_name }}
+          releaseName: 'Video Downloader ${{ github.ref_name }}'
+          releaseBody: |
+            ## Video Downloader — Desktop
+
+            Lightweight desktop app (Tauri — low RAM, fast startup) with the same
+            design and features as the web version. yt-dlp + FFmpeg are bundled;
+            downloads run fully on your computer with no server limits and are
+            saved to `~/Downloads/Video Downloader`.
+
+            - **Windows**: `*_x64-setup.exe` (installer) or `*_x64_en-US.msi`
+            - **macOS (Apple Silicon)**: `*_aarch64.dmg` (unsigned — right-click → Open the first time)
+            - **Linux**: `*_amd64.AppImage`, `*_amd64.deb` or `*.rpm`
+
+            Licensed under GNU GPL v3.0. Inspired by YTDLnis by Denis Çerri.
+          releaseDraft: false
+          prerelease: false
+          args: ${{ matrix.args }}

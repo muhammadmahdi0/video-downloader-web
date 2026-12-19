@@ -4,3 +4,12 @@ bin/
 .env*.local
 *.log
 .DS_Store
+desktop/node_modules/
+desktop/app-server/
+desktop/bin/
+desktop/dist/
+out/
+desktop/dist-frontend/
+desktop/src-tauri/target/
+desktop/src-tauri/bin/
+desktop/src-tauri/gen/

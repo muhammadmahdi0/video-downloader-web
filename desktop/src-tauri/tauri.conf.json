@@ -1,0 +1,39 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Video Downloader",
+  "version": "1.0.0",
+  "identifier": "com.muhammadmahdi0.videodownloader",
+  "build": {
+    "frontendDist": "../dist-frontend",
+    "beforeBuildCommand": "node scripts/build-frontend.mjs",
+    "beforeDevCommand": "node scripts/build-frontend.mjs"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Video Downloader",
+        "width": 1220,
+        "height": 840,
+        "minWidth": 420,
+        "minHeight": 600
+      }
+    ],
+    "security": { "csp": null }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "Utility",
+    "shortDescription": "Download audio and video from 1000+ websites (yt-dlp)",
+    "longDescription": "Video Downloader — desktop version with the same design and features as the web app. yt-dlp and FFmpeg are bundled; downloads run locally with no server limits and are saved to ~/Downloads/Video Downloader.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "resources": ["bin/*"]
+  }
+}

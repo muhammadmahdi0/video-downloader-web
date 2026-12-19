@@ -1,0 +1,15 @@
+{
+  "name": "video-downloader-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Video Downloader — lightweight Tauri desktop app",
+  "scripts": {
+    "prepare-app": "node scripts/prepare.mjs",
+    "icon": "tauri icon build/icon.png",
+    "dev": "tauri dev",
+    "build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

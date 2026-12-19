@@ -61,3 +61,19 @@ If Vimeo still blocks the server, log in to vimeo.com (free account),
 export a `cookies.txt` from your browser and paste it in **More → Cookies**.
 Alternatively set a `YTDLP_PROXY` environment variable (e.g. a residential
 proxy) in your Vercel project settings.
+
+## Desktop app
+
+Lightweight Tauri desktop version (Windows / macOS / Linux) — system WebView
+and a Rust backend, so it starts fast and uses little RAM. yt-dlp and FFmpeg
+are bundled; no server time limits, downloads go to
+`~/Downloads/Video Downloader`. Grab installers from the
+[GitHub Releases](../../releases), or build locally (needs Rust):
+
+```bash
+npm ci --ignore-scripts
+cd desktop && npm install && node scripts/prepare.mjs && npx tauri icon build/icon.png && npm run build
+```
+
+Pushing a `v*.*.*` tag builds all three platforms in GitHub Actions and
+publishes them to a GitHub Release automatically.
