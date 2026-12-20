@@ -52,6 +52,11 @@ async function tauriInvoke(cmd: string, args?: any) {
   const { invoke } = await import('@tauri-apps/api/core');
   return invoke(cmd, args);
 }
+async function pickDownloadFolder() {
+  const { open } = await import('@tauri-apps/plugin-dialog');
+  const picked = await open({ directory: true, multiple: false, title: 'Choose download folder' });
+  return typeof picked === 'string' ? picked : null;
+}
 async function fetchHealth() {
   if (isTauri()) return tauriInvoke('health');
   return (await fetch('/api/health')).json();
@@ -61,7 +66,7 @@ const DEFAULT_SETTINGS = {
   theme: 'dark', accent: 'purple', incognito: false,
   defaultType: 'video', audioContainer: 'mp3', videoContainer: 'mp4',
   concurrent: 2, filenameTemplate: '%(title)s', quickDownload: false, quickType: 'video',
-  customArgs: '', cookies: '',
+  customArgs: '', cookies: '', downloadFolder: '',
   embedSubtitles: false, embedMetadata: true, embedThumbnail: false, embedChapters: false,
   sponsorBlock: '', saveThumbnail: false, subtitleLang: 'en',
   defaultCommand: '-f "bestvideo+bestaudio/best" --embed-thumbnail',
@@ -249,7 +254,8 @@ export default function Home() {
         try {
           const result: any = await tauriInvoke('download', {
             id: item.id,
-            opts: { ...item, cookies: settingsRef.current.cookies || undefined },
+            opts: { ...item, cookies: settingsRef.current.cookies || undefined,
+              downloadFolder: settingsRef.current.downloadFolder || undefined },
           });
           setQueue((q) => q.filter((x) => x.id !== item.id));
           if (!settingsRef.current.incognito) {
@@ -731,7 +737,9 @@ function DownloadSheet({ info, initialType, settings, templates, onClose, onDown
         )}
 
         <div className="field" style={{ marginTop: 16 }}><label>Save dir</label>
-          <input value="Browser downloads folder" readOnly /></div>
+          <input value={isTauri()
+            ? (settings.downloadFolder || 'Downloads\\Video Downloader (default)')
+            : 'Browser downloads folder'} readOnly /></div>
         {freeSpace && <div className="free-space">{freeSpace}</div>}
 
         <div className="section-label">Adjust {type}</div>
@@ -1224,11 +1232,38 @@ function SettingsView({ settings, set, settingsView, setSettingsView, setView, s
   );
   if (settingsView === 'folder') return (
     <div>{head('Folder')}
-      <div className="field"><label>Save dir</label><input value="Browser downloads folder" readOnly /></div>
-      <p style={{ color: 'var(--muted)', lineHeight: 1.55 }}>
-        On the web, files are saved by your browser. To choose a folder for every
-        download, enable “Ask where to save each file” in your browser settings.
-      </p>
+      {isTauri() ? (
+        <>
+          <div className="field"><label>Download folder</label>
+            <input value={settings.downloadFolder || 'Downloads\\Video Downloader (default)'} readOnly /></div>
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', margin: '4px 0 14px' }}>
+            <button className="filled-btn" onClick={async () => {
+              const picked = await pickDownloadFolder().catch(() => null);
+              if (picked) { set({ downloadFolder: picked }); showSnack('Download folder changed'); }
+            }}><Icon n="folder_open" />Choose folder</button>
+            {settings.downloadFolder && (
+              <button className="filled-btn" onClick={() => { set({ downloadFolder: '' }); showSnack('Back to default folder'); }}>
+                <Icon n="restart_alt" />Use default</button>
+            )}
+            <button className="filled-btn" onClick={() =>
+              tauriInvoke('open_folder', { path: settings.downloadFolder || '' }).catch(() => showSnack('Could not open folder'))}>
+              <Icon n="open_in_new" />Open folder</button>
+          </div>
+          <p style={{ color: 'var(--muted)', lineHeight: 1.55 }}>
+            Downloads will be saved directly in the folder you choose. The choice is
+            remembered for next time.
+          </p>
+        </>
+      ) : (
+        <>
+          <div className="field"><label>Save dir</label><input value="Browser downloads folder" readOnly /></div>
+          <p style={{ color: 'var(--muted)', lineHeight: 1.55 }}>
+            On the web, files are saved by your browser. To choose a folder for every
+            download, enable “Ask where to save each file” in your browser settings.
+            In the desktop app you can pick any folder here.
+          </p>
+        </>
+      )}
       {toggleRow('image', 'Save thumbnail', 'Also save the thumbnail image next to the download', 'saveThumbnail')}
     </div>
   );

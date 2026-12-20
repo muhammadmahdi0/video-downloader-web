@@ -533,6 +533,7 @@ struct DownloadOpts {
     cookies: Option<String>,
     custom_args: Option<String>,
     referer: Option<String>,
+    download_folder: Option<String>,
 }
 
 const BLOCKED_FLAGS: &[&str] = &[
@@ -932,11 +933,19 @@ fn download_attempt(
     if files.is_empty() {
         return Err("Download produced no file".into());
     }
-    let dest_dir = app
-        .path()
-        .download_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .join("Video Downloader");
+    let dest_dir = match opts
+        .download_folder
+        .as_ref()
+        .map(|f| f.trim())
+        .filter(|f| !f.is_empty())
+    {
+        Some(folder) => PathBuf::from(folder),
+        None => app
+            .path()
+            .download_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join("Video Downloader"),
+    };
     std::fs::create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
     let mut saved: Vec<PathBuf> = Vec::new();
     for (idx, file) in files.iter().enumerate() {
@@ -1026,14 +1035,51 @@ fn open_url(url: String) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+fn open_folder(app: AppHandle, path: String) -> Result<(), String> {
+    let dir = if path.trim().is_empty() {
+        app.path()
+            .download_dir()
+            .map_err(|e| e.to_string())?
+            .join("Video Downloader")
+    } else {
+        PathBuf::from(path.trim())
+    };
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("explorer");
+        cmd.arg(&dir);
+        hide_console(&mut cmd);
+        cmd.spawn().map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Command::new("xdg-open")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
             fetch_info,
             download,
             cancel_download,
             open_url,
+            open_folder,
             health
         ])
         .run(tauri::generate_context!())
