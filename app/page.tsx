@@ -93,6 +93,7 @@ export default function Home() {
   const [sheet, setSheet] = useState<any>(null); // {info, type} | {playlist: info}
   const [snack, setSnack] = useState('');
   const [update, setUpdate] = useState<any>(null); // {version, url} when a newer desktop release exists
+  const [updateState, setUpdateState] = useState<any>({ phase: 'idle', percent: 0, error: '' });
   const [moreView, setMoreView] = useState('main');
   const [settingsView, setSettingsView] = useState('main');
   const abortRef = useRef<any>({});
@@ -141,7 +142,7 @@ export default function Home() {
         if (!isNewer) return;
         if (localStorage.getItem('vdw-update-dismissed') === latest) return;
         const ua = navigator.userAgent;
-        const want = /Windows/.test(ua) ? 'setup.exe' : /Mac/.test(ua) ? '.dmg' : '.AppImage';
+        const want = /Windows/.test(ua) ? 'setup.exe' : /Mac/.test(ua) ? '.app.tar.gz' : '.AppImage';
         const asset = (rel.assets || []).find((a: any) => a.name.endsWith(want));
         setUpdate({ version: latest, url: asset?.browser_download_url || rel.html_url });
       } catch { /* offline or rate-limited: stay silent */ }
@@ -370,18 +371,52 @@ export default function Home() {
             color: 'var(--on-primary-container)', fontSize: 14.5,
           }}>
             <Icon n="system_update" style={{ fontSize: 24 }} />
-            <div style={{ flex: 1 }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
               <b>Update available: v{update.version}</b>
-              <div style={{ opacity: 0.85 }}>A newer version of Video Downloader is ready.</div>
+              <div style={{ opacity: 0.85 }}>
+                {updateState.phase === 'downloading'
+                  ? 'Downloading update… ' + updateState.percent + '%'
+                  : updateState.phase === 'installing'
+                    ? 'Installing… the app will restart by itself.'
+                    : updateState.phase === 'error'
+                      ? 'Update failed: ' + updateState.error
+                      : 'It will download and install inside the app, then restart.'}
+              </div>
+              {updateState.phase === 'downloading' && (
+                <div className="progress" style={{ marginTop: 8 }}>
+                  <div style={{ width: updateState.percent + '%' }} /></div>
+              )}
             </div>
-            <button className="text-btn" style={{ fontWeight: 600 }}
-              onClick={() => tauriInvoke('open_url', { url: update.url }).catch(() => {})}>
-              Download
-            </button>
-            <button className="icon-btn" aria-label="Dismiss update"
-              onClick={() => { localStorage.setItem('vdw-update-dismissed', update.version); setUpdate(null); }}>
-              <Icon n="close" />
-            </button>
+            {updateState.phase === 'idle' && (
+              <button className="text-btn" style={{ fontWeight: 600 }} onClick={async () => {
+                setUpdateState({ phase: 'downloading', percent: 0, error: '' });
+                const { listen } = await import('@tauri-apps/api/event');
+                const unlisten = await listen('update-progress', (e: any) => {
+                  const percent = e.payload?.percent || 0;
+                  setUpdateState({ phase: percent >= 100 ? 'installing' : 'downloading', percent, error: '' });
+                });
+                try {
+                  await tauriInvoke('download_and_install_update', { url: update.url });
+                  setUpdateState({ phase: 'installing', percent: 100, error: '' });
+                } catch (e: any) {
+                  setUpdateState({ phase: 'error', percent: 0, error: String(e) });
+                } finally { unlisten(); }
+              }}>
+                Update now
+              </button>
+            )}
+            {updateState.phase === 'error' && (
+              <button className="text-btn" style={{ fontWeight: 600 }}
+                onClick={() => tauriInvoke('open_url', { url: update.url }).catch(() => {})}>
+                Download in browser
+              </button>
+            )}
+            {updateState.phase !== 'downloading' && updateState.phase !== 'installing' && (
+              <button className="icon-btn" aria-label="Dismiss update"
+                onClick={() => { localStorage.setItem('vdw-update-dismissed', update.version); setUpdate(null); }}>
+                <Icon n="close" />
+              </button>
+            )}
           </div>
         )}
         {tab === 'home' && (

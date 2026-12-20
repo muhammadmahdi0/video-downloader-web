@@ -3,7 +3,7 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -1070,6 +1070,139 @@ fn open_folder(app: AppHandle, path: String) -> Result<(), String> {
     Ok(())
 }
 
+/// In-app update: download the new installer from this repo's GitHub Release,
+/// install it silently and relaunch — no browser involved.
+fn download_update_file(app: &AppHandle, url: &str, dest: &Path) -> Result<(), String> {
+    let mut resp = reqwest::blocking::get(url).map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("Update download failed: HTTP {}", resp.status()));
+    }
+    let total = resp.content_length().unwrap_or(0);
+    let mut file = std::fs::File::create(dest).map_err(|e| e.to_string())?;
+    let mut buf = [0u8; 65536];
+    let mut received: u64 = 0;
+    let mut last_emit = std::time::Instant::now();
+    loop {
+        let n = resp.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        received += n as u64;
+        if last_emit.elapsed().as_millis() >= 200 {
+            last_emit = std::time::Instant::now();
+            let percent = if total > 0 {
+                (received * 100 / total) as i64
+            } else {
+                0
+            };
+            let _ = app.emit(
+                "update-progress",
+                json!({ "percent": percent, "received": received, "total": total }),
+            );
+        }
+    }
+    let _ = app.emit(
+        "update-progress",
+        json!({ "percent": 100, "received": received, "total": total }),
+    );
+    Ok(())
+}
+
+#[tauri::command]
+async fn download_and_install_update(app: AppHandle, url: String) -> Result<(), String> {
+    if !url.starts_with("https://github.com/muhammadmahdi0/video-downloader-web/releases/download/")
+    {
+        return Err("Update URL not allowed".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        let file_name = url.rsplit('/').next().unwrap_or("update").to_string();
+        let dest = std::env::temp_dir().join(format!("vdw-update-{}", file_name));
+        download_update_file(&app, &url, &dest)?;
+
+        #[cfg(windows)]
+        {
+            // Helper script: wait for this app to exit, install silently, relaunch.
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let bat = std::env::temp_dir().join("vdw-update-install.bat");
+            let script = format!(
+                "@echo off\r\ntimeout /t 2 /nobreak >nul\r\n\"{}\" /S\r\nstart \"\" \"{}\"\r\ndel \"%~f0\"\r\n",
+                dest.to_string_lossy(),
+                exe.to_string_lossy()
+            );
+            std::fs::write(&bat, script).map_err(|e| e.to_string())?;
+            let mut cmd = Command::new("cmd");
+            cmd.args(["/C", &bat.to_string_lossy()]);
+            {
+                use std::os::windows::process::CommandExt;
+                // CREATE_NO_WINDOW | DETACHED_PROCESS
+                cmd.creation_flags(0x0800_0000 | 0x0000_0008);
+            }
+            cmd.spawn().map_err(|e| e.to_string())?;
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            app.exit(0);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            // dest is Video.Downloader_aarch64.app.tar.gz
+            let extract_dir = std::env::temp_dir().join("vdw-update-extract");
+            let _ = std::fs::remove_dir_all(&extract_dir);
+            std::fs::create_dir_all(&extract_dir).map_err(|e| e.to_string())?;
+            let status = Command::new("tar")
+                .args(["-xzf", &dest.to_string_lossy(), "-C", &extract_dir.to_string_lossy()])
+                .status()
+                .map_err(|e| e.to_string())?;
+            if !status.success() {
+                return Err("Could not extract the update".into());
+            }
+            let new_app = extract_dir.join("Video Downloader.app");
+            let target = PathBuf::from("/Applications/Video Downloader.app");
+            let _ = std::fs::remove_dir_all(&target);
+            let status = Command::new("cp")
+                .args(["-R", &new_app.to_string_lossy(), "/Applications/"])
+                .status()
+                .map_err(|e| e.to_string())?;
+            if !status.success() {
+                return Err("Could not install the update into /Applications".into());
+            }
+            let _ = Command::new("xattr")
+                .args(["-dr", "com.apple.quarantine", &target.to_string_lossy()])
+                .status();
+            Command::new("open")
+                .arg(&target)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            app.exit(0);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            // AppImage self-replace when running as an AppImage
+            if let Ok(appimage) = std::env::var("APPIMAGE") {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(
+                        &dest,
+                        std::fs::Permissions::from_mode(0o755),
+                    );
+                }
+                std::fs::copy(&dest, &appimage).map_err(|e| e.to_string())?;
+                Command::new(&appimage).spawn().map_err(|e| e.to_string())?;
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                app.exit(0);
+            }
+            return Err(
+                "Automatic install is only available for the AppImage build on Linux".into(),
+            );
+        }
+        #[allow(unreachable_code)]
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -1080,6 +1213,7 @@ fn main() {
             cancel_download,
             open_url,
             open_folder,
+            download_and_install_update,
             health
         ])
         .run(tauri::generate_context!())
